@@ -493,6 +493,9 @@ def create_poster(
     display_city=None,
     display_country=None,
     fonts=None,
+    pin=None,
+    pin_label=None,
+    label_roads=False,
 ):
     """
     Generate a complete map poster with roads, water, parks, and typography.
@@ -610,6 +613,73 @@ def create_poster(
     ax.set_aspect("equal", adjustable="box")
     ax.set_xlim(crop_xlim)
     ax.set_ylim(crop_ylim)
+
+    # Layer 2.5: Street labels on major roads
+    if label_roads:
+        labeled_roads = set()
+        for u, v, data in g_proj.edges(data=True):
+            highway = data.get('highway', 'unclassified')
+            if isinstance(highway, list):
+                highway = highway[0] if highway else 'unclassified'
+            if highway not in ['motorway', 'motorway_link', 'trunk', 'trunk_link',
+                               'primary', 'primary_link', 'secondary', 'secondary_link']:
+                continue
+            name = data.get('name', '')
+            if isinstance(name, list):
+                name = name[0] if name else ''
+            if not name or name in labeled_roads:
+                continue
+            labeled_roads.add(name)
+            u_data = g_proj.nodes[u]
+            v_data = g_proj.nodes[v]
+            mid_x = (u_data['x'] + v_data['x']) / 2
+            mid_y = (u_data['y'] + v_data['y']) / 2
+            # Only label if within view
+            if (crop_xlim[0] <= mid_x <= crop_xlim[1]
+                    and crop_ylim[0] <= mid_y <= crop_ylim[1]):
+                dx = v_data['x'] - u_data['x']
+                dy = v_data['y'] - u_data['y']
+                angle = np.degrees(np.arctan2(dy, dx))
+                if angle > 90:
+                    angle -= 180
+                elif angle < -90:
+                    angle += 180
+                ax.annotate(
+                    name,
+                    xy=(mid_x, mid_y),
+                    fontsize=5 * (min(height, width) / 12.0),
+                    color=THEME['text'],
+                    alpha=0.6,
+                    ha='center', va='center',
+                    rotation=angle,
+                    zorder=9,
+                )
+
+    # Layer 2.6: Location pin
+    if pin:
+        pin_lat, pin_lon = pin
+        pin_proj = ox.projection.project_geometry(
+            Point(pin_lon, pin_lat),
+            crs="EPSG:4326",
+            to_crs=g_proj.graph["crs"]
+        )[0]
+        pin_x, pin_y = pin_proj.x, pin_proj.y
+        # Drop pin marker
+        ax.plot(pin_x, pin_y, marker='v', color='#FF4444', markersize=14,
+                markeredgecolor='white', markeredgewidth=1.5, zorder=12)
+        if pin_label:
+            ax.annotate(
+                pin_label,
+                xy=(pin_x, pin_y),
+                xytext=(pin_x, pin_y + (crop_ylim[1] - crop_ylim[0]) * 0.02),
+                fontsize=7 * (min(height, width) / 12.0),
+                color='white',
+                fontweight='bold',
+                ha='center', va='bottom',
+                zorder=12,
+                bbox=dict(boxstyle='round,pad=0.3', facecolor='#FF4444',
+                          edgecolor='white', alpha=0.9),
+            )
 
     # Layer 3: Gradients (Top and Bottom)
     create_gradient_fade(ax, THEME['gradient_color'], location='bottom', zorder=10)
@@ -955,6 +1025,26 @@ Examples:
         choices=["png", "svg", "pdf"],
         help="Output format for the poster (default: png)",
     )
+    parser.add_argument(
+        "--pin-lat",
+        type=float,
+        help="Latitude for a location pin marker on the map",
+    )
+    parser.add_argument(
+        "--pin-long",
+        type=float,
+        help="Longitude for a location pin marker on the map",
+    )
+    parser.add_argument(
+        "--pin-label",
+        type=str,
+        help="Label text for the location pin",
+    )
+    parser.add_argument(
+        "--label-roads",
+        action="store_true",
+        help="Label major streets and highways on the map",
+    )
 
     args = parser.parse_args()
 
@@ -1024,6 +1114,10 @@ Examples:
         for theme_name in themes_to_generate:
             THEME = load_theme(theme_name)
             output_file = generate_output_filename(args.city, theme_name, args.format)
+            pin = None
+            if args.pin_lat is not None and args.pin_long is not None:
+                pin = (args.pin_lat, args.pin_long)
+
             create_poster(
                 args.city,
                 args.country,
@@ -1037,6 +1131,9 @@ Examples:
                 display_city=args.display_city,
                 display_country=args.display_country,
                 fonts=custom_fonts,
+                pin=pin,
+                pin_label=args.pin_label,
+                label_roads=args.label_roads,
             )
 
         print("\n" + "=" * 50)
